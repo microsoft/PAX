@@ -28,7 +28,7 @@ A prerelease build is **not** the released product. The current released version
 
 **Portable Audit eXporter (PAX) · Purview Audit Log Processor**
 
-**v2.0.0 prerelease 20261110-16**
+**v2.0.0 prerelease 20261203-17**
 
 **Preview build, not a production release.**
 
@@ -38,19 +38,19 @@ A prerelease build is **not** the released product. The current released version
 <tr>
 <td>
 
-### [PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261110-16.ps1](https://github.com/microsoft/PAX/releases/download/purview-v2.0.0-prerelease-20261110-16/PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261110-16.ps1)
+### [PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261203-17.ps1](https://github.com/microsoft/PAX/releases/download/purview-v2.0.0-prerelease-20261203-17/PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261203-17.ps1)
 
 <sub>Click the file name above to download the script directly.</sub>
 
-<sub>**SHA256:** `ECE52162A2DC0E9B563FA37DD3CEE5339ED1E637C47366D2AE5314452805512F`</sub>
+<sub>**SHA256:** `2671F2EC3CFA07F7359A3462519EFB36759509011E83E50FEF70079AB522CF56`</sub>
 
-<sub>Verify your download with `Get-FileHash .\PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261110-16.ps1 -Algorithm SHA256`</sub>
+<sub>Verify your download with `Get-FileHash .\PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261203-17.ps1 -Algorithm SHA256`</sub>
 
 </td>
 </tr>
 </table>
 
-The previous script, [prerelease 15](prerelease_archive/PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261105-15.ps1), is retained unchanged in `prerelease_archive`. It is the only archived script on this branch.
+The previous script, [prerelease 16](prerelease_archive/PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261110-16.ps1), is retained unchanged in `prerelease_archive`. It is the only archived script on this branch. [Prerelease 15](https://github.com/microsoft/PAX/releases/tag/purview-v2.0.0-prerelease-20261105-15) remains available from its original release.
 
 ---
 
@@ -59,6 +59,15 @@ The previous script, [prerelease 15](prerelease_archive/PAX_Purview_Audit_Log_Pr
 ## What's changed since v1.11.15
 
 These are the net changes from the current production release to this **v2.0.0 preview**, grouped by capability rather than by preview build. Start with the highlights and the upgrade checklist; expand any area below for the full detail.
+
+<details>
+<summary>Fixes in prerelease 20261203-17</summary>
+
+- **Delta table history:** Publication checks, retained-history export and restore can read commit history returned as a list in `deltalake` 1.6.6 or as an iterator in 1.7.0. No package downgrade is required.
+- **Long Windows paths:** Delta publication and retained recovery launch Python from a script file instead of passing the program on the command line. This fixes a launch failure with long interpreter and working paths.
+- **Previously interrupted runs:** This update does not repair or verify them. Preserve the checkpoint, retained exports, recovery markers and original destination. Do not assume a partially updated table is safe to overwrite.
+
+</details>
 
 ### Highlights
 
@@ -96,7 +105,7 @@ These are the net changes from the current production release to this **v2.0.0 p
 ```powershell
 $ErrorActionPreference = 'Stop'
 $pwsh = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-& $pwsh -NoLogo -NoProfile -NonInteractive -File 'C:\PAX\PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261105-15.ps1' -ResumePublishOnly -Resume 'C:\PAX\output\.pax_checkpoint_YYYYMMDD_HHMMSS.json'
+& $pwsh -NoLogo -NoProfile -NonInteractive -File 'C:\PAX\PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261203-17.ps1' -ResumePublishOnly -Resume 'C:\PAX\output\.pax_checkpoint_YYYYMMDD_HHMMSS.json'
 $paxExitCode = $LASTEXITCODE
 if ($paxExitCode -ne 0) {
     throw "PAX recovery process failed with exit code $paxExitCode."

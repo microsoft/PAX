@@ -1,5 +1,5 @@
 ﻿# Portable Audit eXporter (PAX) - Purview Audit Log Processor
-# Script Version: v2.0.0 - Prerelease - 2026-11-05-15
+# Script Version: v2.0.0 - Prerelease - 2026-12-03-17
 # Requirements: PowerShell 7.0 or later for every mode, including -UseEOM (serial Exchange Online Management mode).
 # Default Activity Type: CopilotInteraction (captures ALL M365 Copilot usage including all M365 apps and Teams meetings)
 <#
@@ -2599,7 +2599,8 @@ function script:Get-PaxDeltaSourceHash {
 }
 
 function script:Invoke-PaxPublishRecoveryProcess {
-	param([Parameter(Mandatory)][psobject]$Python, [Parameter(Mandatory)][string]$Code, [string[]]$Arguments = @(), [string]$InputText = '', [hashtable]$Environment = @{}, [datetime]$ExpiresUtc = [datetime]::MaxValue, [switch]$ReadOnly, [string]$Phase = 'Preflight')
+	[CmdletBinding(DefaultParameterSetName = 'Inline')]
+	param([Parameter(Mandatory)][psobject]$Python, [Parameter(Mandatory, ParameterSetName = 'Inline')][string]$Code, [string[]]$Arguments = @(), [string]$InputText = '', [hashtable]$Environment = @{}, [datetime]$ExpiresUtc = [datetime]::MaxValue, [switch]$ReadOnly, [string]$Phase = 'Preflight', [Parameter(Mandatory, ParameterSetName = 'File')][string]$ScriptPath)
 	$context = $script:PaxPublishRecoveryContext
 	if (-not $context -and -not $ReadOnly) { throw 'A bounded recovery process requires its owned context.' }
 	$seconds = if ($ReadOnly) { 120.0 } else { [double]$context.MaximumOperationSeconds }
@@ -2614,7 +2615,12 @@ function script:Invoke-PaxPublishRecoveryProcess {
 	$start.RedirectStandardOutput = $true
 	$start.RedirectStandardError = $true
 	$start.CreateNoWindow = $true
-	foreach ($arg in @($Python.Args) + @('-B','-c',$Code) + $Arguments) { $start.ArgumentList.Add([string]$arg) }
+	$sourceArguments = if ($PSCmdlet.ParameterSetName -ceq 'File') {
+		$start.StandardOutputEncoding = [Text.Encoding]::UTF8
+		$start.StandardErrorEncoding = [Text.Encoding]::UTF8
+		@('-B','-X','utf8',$ScriptPath)
+	} else { @('-B','-c',$Code) }
+	foreach ($arg in @($Python.Args) + $sourceArguments + $Arguments) { $start.ArgumentList.Add([string]$arg) }
 	if (-not $ReadOnly) {
 		$start.Environment['TEMP'] = $context.StageRoot
 		$start.Environment['TMP'] = $context.StageRoot
@@ -3472,7 +3478,7 @@ function script:Invoke-PaxResumePublishOnly {
 	.PARAMETER ManifestPath
 		Optional advanced expectation manifest; omitted for ordinary retained-output recovery.
 	.EXAMPLE
-		& .\PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261105-15.ps1 -ResumePublishOnly -Resume C:\PAX\.pax_checkpoint_20260101_120000.json
+		& .\PAX_Purview_Audit_Log_Processor_v2.0.0-prerelease-20261203-17.ps1 -ResumePublishOnly -Resume C:\PAX\.pax_checkpoint_20260101_120000.json
 		Derive and validate the saved run's plan without collection or processing.
 	#>
 	param([Parameter(Mandatory)][string]$CheckpointPath, [string]$ManifestPath,[switch]$ApproveExistingSnapshot,[long]$MaxScratchBytes=0,[long]$ReserveBytes=0,[int]$OperationSeconds=0)
@@ -3716,6 +3722,7 @@ function script:Invoke-PaxDeltaMemberOperation {
 	}
 	$recoveryToken = $null
 	$snapshotLock = $null
+	$pythonPayloadStream = $null
 	$localSnapshotVerified = ''
 	try {
 	if ($script:PaxPublishRecoveryContext) {
@@ -3926,6 +3933,18 @@ def open_table():
 				raise ValueError("PAX_RECOVERY_NONDELTA_TARGET")
 		return None
 
+def latest_commit(table):
+	history = table.history(1)
+	try:
+		commit = next(iter(history))
+	except StopIteration:
+		raise ValueError("The existing Delta table has no commit history.") from None
+	except TypeError:
+		raise ValueError("The existing Delta table has malformed commit history.") from None
+	if not isinstance(commit, dict) or not commit:
+		raise ValueError("The existing Delta table has malformed commit history.")
+	return commit
+
 def observe(table, snapshot=None, reference=None):
 	if table is None:
 		return None
@@ -3976,7 +3995,7 @@ def observe(table, snapshot=None, reference=None):
 	proof["Version"] = table.version()
 	if member.get("HistoryMeasurement"):
 		proof["TableId"] = table.metadata().id
-	history = table.history(1)[0]
+	history = latest_commit(table)
 	proof["Commit"] = {key: history.get(key) for key in
 					   ("paxSet", "paxMember", "paxAction", "paxOriginalVersion", "paxExpectedVersion", "paxContent")}
 	return proof
@@ -4080,7 +4099,7 @@ def run():
 			if physical in projection and projection[physical] != name:
 				raise ValueError("The canonical Delta history column declarations collide.")
 			projection[physical] = name
-		stored_header = table.history(1)[0].get("paxCsvHeader")
+		stored_header = latest_commit(table).get("paxCsvHeader")
 		columns = json.loads(stored_header) if stored_header is not None else [
 			projection.get(name) for name in dataset.schema.names]
 		if (not isinstance(columns, list) or not columns
@@ -4184,7 +4203,7 @@ def run():
 	# History chooses a comparison layout, never authority: owned() still requires
 	# all tags, the version fence and a complete logical-data proof.
 	reference = original if original and table is not None and (
-		table.version() == original["Version"] or table.history(1)[0].get("paxAction") == "Restore") else candidate
+		table.version() == original["Version"] or latest_commit(table).get("paxAction") == "Restore") else candidate
 	current = observe(table, reference=reference)
 	if operation == "Observe":
 		return {"Observation": current, "Published": owned(current, "Publish", candidate),
@@ -4263,6 +4282,11 @@ except Exception as error:
 	sys.exit(1)
 '@
 	$inlinePy = (script:Get-PaxStrictArrowCsvReaderPython) + $inlinePy
+	$pythonPayloadPath = Join-Path $WorkDirectory ('delta-' + [IO.Path]::GetRandomFileName() + '.py')
+	$pythonPayloadStream = [IO.File]::Open($pythonPayloadPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+	$pythonPayloadBytes = [Text.UTF8Encoding]::new($false).GetBytes($inlinePy)
+	$pythonPayloadStream.Write($pythonPayloadBytes,0,$pythonPayloadBytes.Length)
+	$pythonPayloadStream.Flush($true)
 	if ($script:PaxPublishRecoveryContext) {
 		$headCommand = @'
 $ErrorActionPreference='Stop'
@@ -4290,15 +4314,24 @@ try {
 			PAX_RECOVERY_HEAD_HOST = (Get-Process -Id $PID -ErrorAction Stop).Path
 			PAX_RECOVERY_HEAD_COMMAND = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($headCommand)) }
 		$expiry = if ($recoveryToken) { $recoveryToken.ExpiresUtc } else { [datetime]::MaxValue }
-		$result = script:Invoke-PaxPublishRecoveryProcess -Python $Python -Code $inlinePy -Arguments @($requestPath) -Environment $environment -ExpiresUtc $expiry -Phase ('Delta-'+$Operation+'-'+$Member.TableName)
+		$result = script:Invoke-PaxPublishRecoveryProcess -Python $Python -ScriptPath $pythonPayloadPath -Arguments @($requestPath) -Environment $environment -ExpiresUtc $expiry -Phase ('Delta-'+$Operation+'-'+$Member.TableName)
 		return ($result | ConvertFrom-Json -ErrorAction Stop)
 	}
-	$priorToken = [Environment]::GetEnvironmentVariable('PAX_DELTA_MEMBER_TOKEN', 'Process')
+	$nativeStart = [Diagnostics.ProcessStartInfo]::new([string]$Python.Path)
+	$nativeStart.UseShellExecute = $false
+	$nativeStart.RedirectStandardOutput = $true
+	$nativeStart.RedirectStandardError = $true
+	$nativeStart.StandardOutputEncoding = [Text.Encoding]::UTF8
+	$nativeStart.StandardErrorEncoding = [Text.Encoding]::UTF8
+	$nativeStart.Environment['PAX_DELTA_MEMBER_TOKEN'] = $BearerToken
+	foreach ($argument in @($Python.Args) + @('-B','-X','utf8',$pythonPayloadPath,$requestPath)) { $nativeStart.ArgumentList.Add([string]$argument) }
+	$nativeProcess = [Diagnostics.Process]::Start($nativeStart)
 	try {
-		$env:PAX_DELTA_MEMBER_TOKEN = $BearerToken
-		$arguments = @($Python.Args) + @('-B', '-c', $inlinePy, $requestPath)
-		$output = @(& $Python.Path @arguments 2>&1)
-		$nativeExit = $LASTEXITCODE
+		$nativeStdout = $nativeProcess.StandardOutput.ReadToEndAsync()
+		$nativeStderr = $nativeProcess.StandardError.ReadToEndAsync()
+		$nativeProcess.WaitForExit()
+		$output = @($nativeStdout.GetAwaiter().GetResult(),$nativeStderr.GetAwaiter().GetResult())
+		$nativeExit = $nativeProcess.ExitCode
 		if ($nativeExit -ne 0) {
 			$nativeFailure = [InvalidOperationException]::new(($output -join [Environment]::NewLine))
 			if (($output -join "`n") -match '(?m)^Delta member (?:Prepare|Observe|Publish|Restore) failed \((?:ValueError|VerificationError)\): (PAX_DELTA_(?:VALIDATION|VERIFICATION): [^\r\n]+)$') {
@@ -4314,9 +4347,20 @@ try {
 		}
 		return (($output -join [Environment]::NewLine) | ConvertFrom-Json -ErrorAction Stop)
 	}
-	finally { [Environment]::SetEnvironmentVariable('PAX_DELTA_MEMBER_TOKEN', $priorToken, 'Process') }
+	finally {
+		if (-not $nativeProcess.HasExited) { $nativeProcess.Kill($true); $nativeProcess.WaitForExit() }
+		$nativeProcess.Dispose()
 	}
-	finally {if($snapshotLock){$snapshotLock.Dispose()}}
+	}
+	finally {
+		try {
+			if ($pythonPayloadStream) {
+				$pythonPayloadStream.Dispose()
+				Remove-Item -LiteralPath $pythonPayloadPath -Force -ErrorAction SilentlyContinue
+			}
+		}
+		finally { if ($snapshotLock) { $snapshotLock.Dispose() } }
+	}
 }
 
 function script:New-PaxDeltaPublicationState {
@@ -12483,7 +12527,7 @@ $m365UsageActivityBundle = @(
 # Script version constant (must appear after param/help to keep param() valid as first executable block)
 $ScriptVersion = '2.0.0'
 $ScriptReleaseType = 'Prerelease'
-$ScriptReleaseDate = '2026-11-05-15'
+$ScriptReleaseDate = '2026-12-03-17'
 
 function Invoke-PaxVersionCheck {
 	# Informational, non-blocking, failure-isolated version check against the public PAX repo.
@@ -17720,6 +17764,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+CSV_FIELD_SIZE_LIMIT = 134217728
+
+
+def _configure_csv_field_size_limit() -> None:
+    """Apply the supported per-field character limit in this Python process."""
+    csv.field_size_limit(CSV_FIELD_SIZE_LIMIT)
+
+
+_configure_csv_field_size_limit()
+
+
 try:
     import orjson
 
@@ -18184,14 +18239,8 @@ def _processed_users_expected_token(value, kind, salt, domain):
 
 
 def verify_processed_users(source, candidate, source_sha256, salt, domain):
+    _configure_csv_field_size_limit()
     original_candidate = _processed_users_digest(candidate)
-    limit = sys.maxsize
-    while True:
-        try:
-            csv.field_size_limit(limit)
-            break
-        except OverflowError:
-            limit //= 10
     count = 0
     with open(source, encoding="utf-8-sig", newline="") as identified, open(candidate, encoding="utf-8-sig", newline="") as protected:
         original_rows = csv.reader(identified, strict=True)
@@ -21509,6 +21558,7 @@ def run_processor(
     history_effective_date: str = "",
     history_users_target: str | None = None,
 ) -> dict[str, Any]:
+    _configure_csv_field_size_limit()
     start_time = time.perf_counter()
     selected_rollup_path = _select_rollup_path(purview_csv, profile, quiet)
     stats: dict[str, Any] = {
